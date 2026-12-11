@@ -3,6 +3,7 @@ const os = require('os')
 const path = require('path')
 const { execFile } = require('child_process')
 const commandante = require('./commandante')
+const utils = require('./utils')
 const dependencies = require('./dependencies')
 const comments = require('./comments')
 const captions = require('./captions')
@@ -21,9 +22,7 @@ const FALLBACK_SUB_LANGS = 'en$,en-orig$,-live_chat'
 const resolveCaptionLang = (ytdlpPath, config) => {
   return new Promise((resolve) => {
     const args = ['--skip-download', '--no-warnings', '-j']
-    if (config.cookiesFromBrowser && config.cookiesFromBrowser !== 'none') {
-      args.push('--cookies-from-browser', config.cookiesFromBrowser)
-    }
+    args.push(...utils.cookieArgs(config.cookiesFromBrowser))
     args.push(config.url)
 
     execFile(ytdlpPath, args, { timeout: CAPTION_LOOKUP_TIMEOUT, maxBuffer: 1024 * 1024 * 20 }, (error, stdout) => {
@@ -76,12 +75,10 @@ const buildArgs = async (config, { ffmpegPath, ytdlpPath }) => {
   // other per-item failures instead of surfacing them as a nonzero exit.
   args.push('--ignore-errors')
 
-  if (config.cookiesFromBrowser && config.cookiesFromBrowser !== 'none') {
-    // works around YouTube's "Sign in to confirm you're not a bot" bot-check by reusing the
-    // user's own logged-in browser session (Chrome/Safari may prompt for Keychain/Full Disk
-    // Access on macOS to decrypt their cookie store — that's an OS-level restriction, not a bug here)
-    args.push('--cookies-from-browser', config.cookiesFromBrowser)
-  }
+  // works around YouTube's "Sign in to confirm you're not a bot" bot-check and 429s by reusing
+  // a logged-in session: the browser's cookie store (Chrome/Safari may prompt for Keychain/Full
+  // Disk Access on macOS, an OS-level restriction) or the COOKIES_FILE of a container
+  args.push(...utils.cookieArgs(config.cookiesFromBrowser))
 
   if (config.url.includes('&list=')) {
     args.push('--yes-playlist')
@@ -139,7 +136,7 @@ const buildArgs = async (config, { ffmpegPath, ytdlpPath }) => {
 // Runs after the yt-dlp process exits: reduces the raw comments/captions scratch output
 // into the real output folder, then removes the scratch dirs either way (success or failure).
 // Returns the final paths written, so run() can hand them back to its caller (the MCP
-// download_media tool needs these — it has no other way to know where captions/comments
+// download_video tool needs these — it has no other way to know where captions/comments
 // actually ended up, since they're not part of yt-dlp's own [download]/[Merger] log lines).
 const cleanup = (state, outputDir, onWarning) => {
   const commentPaths = []
@@ -210,7 +207,7 @@ const runOnce = async (config, outputDir, { ffmpegPath, ytdlpPath }, onLog) => {
 
 // Kicks off a download for the given form config, streaming logs via onLog and signalling
 // completion via onExit(paths). Used identically by the Electron `download` IPC handler and
-// the MCP `download_media` tool — neither one duplicates the yt-dlp flag/cleanup logic.
+// the MCP `download_video` tool — neither one duplicates the yt-dlp flag/cleanup logic.
 const run = async (config, outputDir, { onLog, onExit }) => {
   if (!dependencies.isInstalled('yt-dlp') || !dependencies.isInstalled('ffmpeg')) {
     onLog({ type: 'output', message: 'Error: yt-dlp/ffmpeg not installed. Install them from the Dependencies panel first.' })
@@ -237,4 +234,4 @@ const run = async (config, outputDir, { onLog, onExit }) => {
   onExit({ captionPaths, commentPaths })
 }
 
-module.exports = { buildArgs, cleanup, run }
+module.exports = { BOT_CHECK_MARKER, buildArgs, cleanup, run }

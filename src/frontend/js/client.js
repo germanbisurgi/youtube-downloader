@@ -51,7 +51,14 @@ window.addEventListener('DOMContentLoaded', () => {
       label.textContent = 'Update'
     } else {
       badge.classList.add('bg-success')
-      badge.textContent = status.version ? `installed v${status.version}` : 'installed (checking version...)'
+      const text = status.version ? `installed v${status.version}` : 'installed'
+      badge.textContent = status.checkingUpdate ? `${text} · checking for updates...` : text
+      if (status.checkingUpdate) {
+        const badgeSpinner = document.createElement('span')
+        badgeSpinner.className = 'spinner-border spinner-border-sm me-1'
+        badgeSpinner.setAttribute('aria-hidden', 'true')
+        badge.prepend(badgeSpinner)
+      }
       label.textContent = 'Install'
       // already installed and no update known — nothing for a click to do
       button.disabled = true
@@ -64,7 +71,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // several seconds just to report `--version`
     const installedFlags = await window.api.invoke('dependencies:installed')
     for (const name of Object.keys(installedFlags)) {
-      depsState[name] = { ...depsState[name], ...installedFlags[name] }
+      depsState[name] = { ...depsState[name], ...installedFlags[name], checkingUpdate: installedFlags[name].installed }
       renderDependency(name, depsState[name])
     }
     updateDownloadButtonState()
@@ -76,10 +83,17 @@ window.addEventListener('DOMContentLoaded', () => {
       renderDependency(name, depsState[name])
 
       if (status[name].installed) {
-        window.api.invoke('dependencies:check-update', { name, installedVersion: status[name].version }).then((update) => {
-          depsState[name] = { ...depsState[name], ...update }
-          renderDependency(name, depsState[name])
-        })
+        window.api.invoke('dependencies:check-update', { name, installedVersion: status[name].version })
+          .then((update) => {
+            depsState[name] = { ...depsState[name], ...update }
+          })
+          .finally(() => {
+            depsState[name] = { ...depsState[name], checkingUpdate: false }
+            renderDependency(name, depsState[name])
+          })
+      } else {
+        depsState[name] = { ...depsState[name], checkingUpdate: false }
+        renderDependency(name, depsState[name])
       }
     }
   }

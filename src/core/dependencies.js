@@ -65,18 +65,20 @@ const getYtdlpDownloadUrl = () => {
   return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp'
 }
 
-const getFfmpegDownloadUrl = () => {
+// evermeet.cx removed its /getrelease redirect endpoint (HTTP 410), so the direct zip
+// URL is read from its still-working /info endpoint instead.
+const getFfmpegDownloadUrl = async () => {
   if (utils.isWin()) return 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
-  if (utils.isMac()) return 'https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip'
+  if (utils.isMac()) return (await fetchJson('https://evermeet.cx/ffmpeg/info/ffmpeg/release')).download.zip.url
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   return `https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${arch}-static.tar.xz`
 }
 
-const getDownloadUrl = (name) => (name === 'ffmpeg' ? getFfmpegDownloadUrl() : getYtdlpDownloadUrl())
+const getDownloadUrl = async (name) => (name === 'ffmpeg' ? getFfmpegDownloadUrl() : getYtdlpDownloadUrl())
 
 // yt-dlp URLs are always plain executables; ffmpeg's are always an archive, in a format
-// that's fixed per platform (not always inferrable from the URL, e.g. evermeet.cx's URL
-// has no file extension at all).
+// that's fixed per platform (not always inferrable from the URL, e.g. evermeet.cx's old
+// redirect URL had no file extension at all).
 const getArchiveKind = (name) => {
   if (name !== 'ffmpeg') return null
   return utils.isLinux() ? 'tar.xz' : 'zip'
@@ -152,7 +154,7 @@ const install = async (name, onProgress = () => {}) => {
   fs.mkdirSync(tmpDir, { recursive: true })
 
   try {
-    const url = getDownloadUrl(name)
+    const url = await getDownloadUrl(name)
     const kind = getArchiveKind(name)
 
     if (!kind) {

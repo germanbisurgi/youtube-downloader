@@ -10,12 +10,14 @@
     "dev": "yarn electron",
     "electron": "electron ./src/backend/index.js",
     "mcp": "node ./src/mcp/server.js",
+    "server": "node ./src/server/index.js",
     "build-all": "electron-builder build -mwl",
     "build-linux": "electron-builder build -l",
     "build-mac": "electron-builder build -m",
     "build-win": "electron-builder build -w",
     "postinstall": "electron-builder install-app-deps",
-    "eslint": "eslint --fix ./src/frontend"
+    "eslint": "eslint --fix ./src/frontend",
+    "corpus": "node ./src/cli/corpus.js"
   },
   "build": {
     "productName": "youtube-downloader",
@@ -42,6 +44,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "deepmerge": "^4.2.2",
+    "express": "^5",
     "jedison": "1.21.0",
     "tree-kill": "^1.2.2",
     "zod": "^4.5.4"

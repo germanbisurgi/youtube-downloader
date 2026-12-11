@@ -1,12 +1,12 @@
-const commandante = require('./commandante')
-const utils = require('./utils')
-const dependencies = require('./dependencies')
-const download = require('./download')
+const commandante = require('../core/commandante')
+const utils = require('../core/utils')
+const dependencies = require('../core/dependencies')
+const download = require('../core/download')
 const path = require('path')
 const { app, BrowserWindow, ipcMain, shell, screen } = require('electron')
 
 let mainWindow
-const outputDir = path.join(app.getPath('home'), 'youtube-downloader')
+const outputDir = utils.getOutputDir()
 
 const createWindow = () => {
   const display = screen.getPrimaryDisplay()

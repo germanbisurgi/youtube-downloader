@@ -1,5 +1,3 @@
-# file generated with AI assistance: Claude Code - 2026-09-01 13:57:50 UTC
-
 # Help based on https://gist.github.com/prwhite/8168133 thanks to @nowox and @prwhite
 # And add help text after each target name starting with '\#\#'
 # A category can be added with @category

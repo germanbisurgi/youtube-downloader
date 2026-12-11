@@ -28,7 +28,7 @@ make help
 
 ## MCP server
 
-`src/mcp/server.js` shares the same output folder and yt-dlp/ffmpeg install as the GUI — install the dependencies from the GUI's Dependencies panel first (the MCP server only checks for them via `check_dependencies`, it doesn't install them).
+`src/mcp/server.js` shares the same output folder and yt-dlp/ffmpeg install as the GUI — install the dependencies from the GUI's Dependencies panel first (the MCP server only checks for them via `check_setup`, it doesn't install them).
 
 ```json
 {
@@ -41,7 +41,25 @@ make help
 }
 ```
 
-Tools: `check_dependencies` (read-only status) and `download_media` (downloads video/audio, optionally captions/comments; blocks until yt-dlp exits and returns its log).
+Tools: `check_setup` (read-only status), `download_video` (downloads video/audio, optionally captions/comments; blocks until yt-dlp exits and returns its log) and `get_transcript` (see below).
+
+## RAG corpus
+
+Turns a video, playlist or channel into one markdown file per video in `~/youtube-downloader/corpus/<videoId>.md`, for RAG systems to ingest:
+
+```bash
+yarn corpus "https://www.youtube.com/channel/<id>/videos"   # options: --force --no-sleep --cookies=firefox
+```
+
+- **Text comes from YouTube captions only**, no audio transcription: human-made subtitles in the video's language first, then YouTube's original-language auto-captions.
+- **Videos without captions** (usually: nobody speaks) get a metadata-only file with title and description.
+- **Re-runs only process new or failed videos**; existing files are skipped unless `--force`.
+- **Format**: one-line frontmatter (`url`, `title`, `video_id`, `channel`, `upload_date`, ...), then `# Title`, `## Description`, and the transcript in `##` sections per chapter or per 3 minutes, so the RAG's heading-aware chunker gets meaningful breadcrumbs.
+
+| RAG | Import |
+|---|---|
+| rag-service | copy the files into `rag-data/<collection>/documents/`, then `make chunk && make embed` (not `make crawl`, it wipes that folder) |
+| za7-raggaman | `bin/console app:documents:upload <collection> <file> --source-url <url>` per file, into a dedicated collection; to update a video, delete its document first |
 
 ## Building
 
