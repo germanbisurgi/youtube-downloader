@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: yarn corpus <url> [--force] [--no-sleep] [--cookies=firefox]
+// Usage: yarn corpus <url> [--force] [--cookies=firefox]
 // A CLI next to the GUI/MCP entry points because a whole channel takes many minutes —
 // a terminal shows progress live and survives that, where an MCP tool call may time out.
 const utils = require('../core/utils')
@@ -8,7 +8,7 @@ const corpus = require('../core/corpus')
 const args = process.argv.slice(2)
 const url = args.find((arg) => !arg.startsWith('--'))
 if (!url) {
-  console.error('Usage: yarn corpus <video|playlist|channel /videos URL> [--force] [--no-sleep] [--cookies=firefox]')
+  console.error('Usage: yarn corpus <video|playlist|channel /videos URL> [--force] [--cookies=firefox]')
   process.exit(1)
 }
 
@@ -16,7 +16,6 @@ const cookiesArg = args.find((arg) => arg.startsWith('--cookies='))
 const config = {
   url,
   force: args.includes('--force'),
-  sleepBetweenRequests: !args.includes('--no-sleep'),
   cookiesFromBrowser: cookiesArg ? cookiesArg.split('=')[1] : 'none'
 }
 

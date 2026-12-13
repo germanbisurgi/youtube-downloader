@@ -51,7 +51,8 @@ window.addEventListener('DOMContentLoaded', () => {
       label.textContent = 'Update'
     } else {
       badge.classList.add('bg-success')
-      const text = status.version ? `installed v${status.version}` : 'installed'
+      const released = status.releaseDate ? ` (released ${status.releaseDate})` : ''
+      const text = status.version ? `installed v${status.version}${released}` : 'installed'
       badge.textContent = status.checkingUpdate ? `${text} · checking for updates...` : text
       if (status.checkingUpdate) {
         const badgeSpinner = document.createElement('span')
@@ -130,11 +131,34 @@ window.addEventListener('DOMContentLoaded', () => {
 
   refreshStatus()
 
+  // The form shows Video/Audio/Captions/Comments as one inline checkbox group (Jedison only
+  // lays out array checkboxes inline); the backend and MCP keep the flat include* booleans.
+  const INCLUDE_KEYS = { video: 'includeVideo', audio: 'includeAudio', captions: 'includeCaptions', comments: 'includeComments' }
+
+  const toFormData = (config) => {
+    if (!config) return undefined
+    if (Array.isArray(config.include)) {
+      const { sleepBetweenRequests, ...rest } = config
+      return rest
+    }
+    const { media, sleepBetweenRequests, ...rest } = config
+    const flags = { ...rest, includeVideo: rest.includeVideo || media === 'video', includeAudio: rest.includeAudio || media === 'audio' }
+    const include = Object.keys(INCLUDE_KEYS).filter((key) => flags[INCLUDE_KEYS[key]])
+    for (const flag of Object.values(INCLUDE_KEYS)) delete rest[flag]
+    return { ...rest, include }
+  }
+
+  const toConfig = ({ include, ...rest }) => {
+    const config = { ...rest }
+    for (const [key, flag] of Object.entries(INCLUDE_KEYS)) config[flag] = include.includes(key)
+    return config
+  }
+
   const jedisonForm = new Jedison.Create({
     container: formContainer,
     theme: new Jedison.ThemeBootstrap5(),
     iconLib: 'bootstrap-icons',
-    data: window.storage.loadLastConfig() || undefined,
+    data: toFormData(window.storage.loadLastConfig()),
     schema: {
       type: 'object',
       additionalProperties: false,
@@ -146,24 +170,24 @@ window.addEventListener('DOMContentLoaded', () => {
           minLength: 1,
           default: 'https://www.youtube.com/watch?v=wpJYQf5uJ4w&list=PLUhYAiEwD-whqQ2Ak4wBJxO6WnS15l8AN'
         },
-        media: {
+        include: {
+          type: 'array',
+          title: 'Include',
+          uniqueItems: true,
+          items: {
+            type: 'string',
+            enum: ['video', 'audio', 'captions', 'comments'],
+            'x-enumTitles': ['Video', 'Audio', 'Captions', 'Comments']
+          },
+          'x-format': 'checkboxes-inline',
+          default: []
+        },
+        audioFormat: {
           type: 'string',
-          title: 'Media',
-          enum: ['none', 'video', 'audio'],
-          'x-enumTitles': ['None (Captions/Comments Only)', 'Video', 'Audio Only'],
-          default: 'none'
-        },
-        includeCaptions: {
-          type: 'boolean',
-          title: 'Captions',
-          'x-format': 'checkbox',
-          default: false
-        },
-        includeComments: {
-          type: 'boolean',
-          title: 'Comments',
-          'x-format': 'checkbox',
-          default: false
+          title: 'Audio Format',
+          enum: ['m4a', 'mp3'],
+          'x-enumTitles': ['M4A (original quality)', 'MP3 (re-encoded, lossy)'],
+          default: 'm4a'
         },
         minLikes: {
           type: 'integer',
@@ -183,15 +207,9 @@ window.addEventListener('DOMContentLoaded', () => {
           enum: ['none', 'firefox', 'chrome', 'safari', 'edge', 'brave'],
           'x-enumTitles': ['None', 'Firefox', 'Chrome', 'Safari', 'Edge', 'Brave'],
           default: 'none'
-        },
-        sleepBetweenRequests: {
-          type: 'boolean',
-          title: 'Slow Down Requests (avoids YouTube 429 errors on big playlists; uncheck for faster downloads)',
-          'x-format': 'checkbox',
-          default: true
         }
       },
-      required: ['url', 'media', 'includeCaptions', 'includeComments', 'minLikes', 'minTextLength', 'cookiesFromBrowser', 'sleepBetweenRequests']
+      required: ['url', 'include', 'audioFormat', 'minLikes', 'minTextLength', 'cookiesFromBrowser']
     }
   })
 
@@ -220,7 +238,7 @@ window.addEventListener('DOMContentLoaded', () => {
     } else {
       download.disabled = true
       abort.disabled = false
-      window.api.send('download', jedisonForm.getValue())
+      window.api.send('download', toConfig(jedisonForm.getValue()))
     }
   })
 

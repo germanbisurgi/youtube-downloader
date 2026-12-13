@@ -50,7 +50,7 @@
     "zod": "^4.5.4"
   },
   "devDependencies": {
-    "bootstrap": "^5.3.8",
+    "@coreui/coreui": "^5.10.0",
     "bootstrap-icons": "^1.13.1",
     "electron": "^44.1.0",
     "electron-builder": "^26.15.3",

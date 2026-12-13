@@ -48,7 +48,7 @@ Tools: `check_setup` (read-only status), `download_video` (downloads video/audio
 Turns a video, playlist or channel into one markdown file per video in `~/youtube-downloader/corpus/<videoId>.md`, for RAG systems to ingest:
 
 ```bash
-yarn corpus "https://www.youtube.com/channel/<id>/videos"   # options: --force --no-sleep --cookies=firefox
+yarn corpus "https://www.youtube.com/channel/<id>/videos"   # options: --force --cookies=firefox
 ```
 
 - **Text comes from YouTube captions only**, no audio transcription: human-made subtitles in the video's language first, then YouTube's original-language auto-captions.

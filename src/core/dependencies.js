@@ -16,8 +16,16 @@ const VERSION_CHECK_TIMEOUT = 20000
 // server, resolving to the same directory so both share one yt-dlp/ffmpeg install.
 const getBinDir = () => path.join(utils.getUserDataDir('youtube-downloader'), 'bin')
 
+// On macOS/Windows yt-dlp is the unpacked ("onedir") build: an executable plus its _internal/
+// folder, kept together in bin/yt-dlp-dist/. The single-file build unpacks itself on every
+// start (~8.5 s on macOS even for --version); the unpacked one starts in ~0.3 s. Linux keeps
+// the single file: GNU tar can't extract zips, and the slow start was a macOS problem.
+const YTDLP_DIST_DIR = 'yt-dlp-dist'
+const ytdlpIsDist = () => !utils.isLinux()
+
 const getBinaryPath = (name) => {
   const ext = utils.isWin() ? '.exe' : ''
+  if (name === 'yt-dlp' && ytdlpIsDist()) return path.join(getBinDir(), YTDLP_DIST_DIR, name + ext)
   return path.join(getBinDir(), name + ext)
 }
 
@@ -46,23 +54,59 @@ const getInstalledVersion = (name) => {
   })
 }
 
+// yt-dlp versions are their release date (2026.11.20). ffmpeg builds only carry the
+// upstream version (9.1-tessus), so its date comes from the matching FFmpeg git tag.
+const getReleaseDate = async (name, version) => {
+  if (!version) return null
+  if (name === 'yt-dlp') {
+    const match = version.match(/^(\d{4})\.(\d{2})\.(\d{2})/)
+    return match ? `${match[1]}-${match[2]}-${match[3]}` : null
+  }
+  const upstream = (version.match(/^\d+(\.\d+)+/) || [])[0]
+  if (!upstream) return null
+  try {
+    const commit = await fetchJson(`https://api.github.com/repos/FFmpeg/FFmpeg/commits/n${upstream}`)
+    return commit.commit.committer.date.slice(0, 10)
+  } catch (error) {
+    return null
+  }
+}
+
 const getStatus = async () => {
   const status = {}
   for (const name of ['yt-dlp', 'ffmpeg']) {
     const installed = isInstalled(name)
+    const version = installed ? await getInstalledVersion(name) : null
     status[name] = {
       installed,
-      version: installed ? await getInstalledVersion(name) : null,
+      version,
+      releaseDate: await getReleaseDate(name, version),
       path: getBinaryPath(name)
     }
   }
   return status
 }
 
+// Nightly channel: yt-dlp's README recommends it for regular users, because YouTube
+// changes break stable releases faster than they ship.
+const YTDLP_NIGHTLY_REPO = 'yt-dlp/yt-dlp-nightly-builds'
+const YTDLP_UPDATE_TIMEOUT = 120000
+
 const getYtdlpDownloadUrl = () => {
-  if (utils.isWin()) return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
-  if (utils.isMac()) return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos'
-  return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp'
+  const base = `https://github.com/${YTDLP_NIGHTLY_REPO}/releases/latest/download/`
+  if (utils.isMac()) return base + 'yt-dlp_macos.zip'
+  if (utils.isWin()) return base + (process.arch === 'arm64' ? 'yt-dlp_win_arm64.zip' : process.arch === 'ia32' ? 'yt-dlp_win_x86.zip' : 'yt-dlp_win.zip')
+  return base + 'yt-dlp'
+}
+
+// yt-dlp's own updater verifies the release checksums; a fresh download is the fallback.
+const selfUpdateYtdlp = () => {
+  return new Promise((resolve, reject) => {
+    execFile(getBinaryPath('yt-dlp'), ['--update-to', 'nightly'], { timeout: YTDLP_UPDATE_TIMEOUT }, (error) => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
 }
 
 // evermeet.cx removed its /getrelease redirect endpoint (HTTP 410), so the direct zip
@@ -76,12 +120,29 @@ const getFfmpegDownloadUrl = async () => {
 
 const getDownloadUrl = async (name) => (name === 'ffmpeg' ? getFfmpegDownloadUrl() : getYtdlpDownloadUrl())
 
-// yt-dlp URLs are always plain executables; ffmpeg's are always an archive, in a format
-// that's fixed per platform (not always inferrable from the URL, e.g. evermeet.cx's old
-// redirect URL had no file extension at all).
+// yt-dlp: a zip (unpacked build) on macOS/Windows, a plain executable on Linux. ffmpeg's
+// archive format is fixed per platform (not always inferrable from the URL, e.g. evermeet.cx's old redirect URL had no
+// file extension at all).
 const getArchiveKind = (name) => {
-  if (name !== 'ffmpeg') return null
+  if (name === 'yt-dlp') return ytdlpIsDist() ? 'zip' : null
   return utils.isLinux() ? 'tar.xz' : 'zip'
+}
+
+// The zip holds one executable (yt-dlp_macos, yt-dlp_linux, ...) next to _internal/. The
+// whole folder becomes bin/yt-dlp-dist/ with the executable renamed to yt-dlp(.exe), so
+// getBinaryPath stays platform-independent; the old single-file bin/yt-dlp is removed.
+const installYtdlpDist = (extractDir) => {
+  const executable = fs.readdirSync(extractDir, { withFileTypes: true })
+    .find((entry) => entry.isFile() && entry.name.startsWith('yt-dlp'))
+  if (!executable) throw new Error('Could not locate the yt-dlp executable inside the downloaded archive')
+
+  const destPath = getBinaryPath('yt-dlp')
+  const distDir = path.dirname(destPath)
+  fs.rmSync(distDir, { recursive: true, force: true })
+  fs.renameSync(extractDir, distDir)
+  fs.renameSync(path.join(distDir, executable.name), destPath)
+  if (!utils.isWin()) fs.chmodSync(destPath, 0o755)
+  fs.rmSync(path.join(getBinDir(), 'yt-dlp' + (utils.isWin() ? '.exe' : '')), { force: true })
 }
 
 const downloadFile = (url, destPath, onProgress, redirects = 0) => {
@@ -147,6 +208,16 @@ const extractArchive = (archivePath, destDir) => {
 }
 
 const install = async (name, onProgress = () => {}) => {
+  if (name === 'yt-dlp' && isInstalled(name)) {
+    onProgress({ phase: 'updating', percent: null })
+    try {
+      await selfUpdateYtdlp()
+      return { version: await getInstalledVersion(name) }
+    } catch (error) {
+      // fall through to a fresh download
+    }
+  }
+
   const binDir = getBinDir()
   const tmpDir = path.join(binDir, '.tmp')
   fs.mkdirSync(binDir, { recursive: true })
@@ -174,6 +245,12 @@ const install = async (name, onProgress = () => {}) => {
     const extractDir = path.join(tmpDir, 'extracted')
     fs.mkdirSync(extractDir, { recursive: true })
     await extractArchive(archivePath, extractDir)
+
+    if (name === 'yt-dlp') {
+      installYtdlpDist(extractDir)
+      onProgress({ phase: 'installing', percent: 100 })
+      return { version: await getInstalledVersion(name) }
+    }
 
     const binaryName = path.basename(getBinaryPath(name))
     const extractedBinary = findFileRecursive(extractDir, binaryName)
@@ -231,7 +308,7 @@ const fetchText = (url) => {
 // installedVersion is passed in (rather than re-derived here) because getInstalledVersion
 // is what makes these checks slow — the caller already paid that cost once for getStatus().
 const checkYtdlpUpdate = async (installedVersion) => {
-  const release = await fetchJson('https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest')
+  const release = await fetchJson(`https://api.github.com/repos/${YTDLP_NIGHTLY_REPO}/releases/latest`)
   const latestVersion = release.tag_name
   const updateAvailable = !!latestVersion && !!installedVersion && latestVersion !== installedVersion
   return { updateAvailable, latestVersion }

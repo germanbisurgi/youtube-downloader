@@ -2,6 +2,11 @@
 # yarn lockfile v1
 
 
+"@coreui/coreui@^5.10.0":
+  version "5.10.0"
+  resolved "https://registry.yarnpkg.com/@coreui/coreui/-/coreui-5.10.0.tgz#0b196d7ddcfdedc599a78634d3e3512c5c8feab3"
+  integrity sha512-ayPp4vfYp3oFkPXQwEdB+lgtg/dNkp3CBrQ9PvV35PPN1FZvBILayFO4ywv4iR+elohK2diofA62WFuXZTPtBg==
+
 "@electron-internal/extract-zip@^1.0.1":
   version "1.0.11"
   resolved "https://registry.yarnpkg.com/@electron-internal/extract-zip/-/extract-zip-1.0.11.tgz#12aa77ed636ce05a976699d113d6bb63fb9410c2"
@@ -644,11 +649,6 @@ bootstrap-icons@^1.13.1:
   version "1.13.2"
   resolved "https://registry.yarnpkg.com/bootstrap-icons/-/bootstrap-icons-1.13.2.tgz#5f77e89f4bc80940185a3f1dab1b4878b9119b9c"
   integrity sha512-fAU1Ly3dH7hwRg+CB8EZ0Vl0fF80zgXHeUVJyfUOKzoURr+TbwISbCW5tKUoQLERaWYG2emTCybcPbD96hdD1A==
-
-bootstrap@^5.3.8:
-  version "5.3.9"
-  resolved "https://registry.yarnpkg.com/bootstrap/-/bootstrap-5.3.9.tgz#08e4c0e371fc43ab2c501cd2d3be445739cd8b13"
-  integrity sha512-20cU0rcfw8WdxtVbmfU+xT2EjvVTw9Ror/h1Qvd7DXCujRg8OO9mdBCsmTHdJFf3BuadmBNJtgIuUXsBqSkk/w==
 
 brace-expansion@^1.1.7:
   version "1.1.22"

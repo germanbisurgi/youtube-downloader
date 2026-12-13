@@ -17,6 +17,8 @@ const captions = require('./captions')
 // at all). Falls back to the old broad pattern on any lookup failure, so a captions request
 // never silently comes back empty just because this pre-flight check itself failed.
 const CAPTION_LOOKUP_TIMEOUT = 30000
+const MEDIA_MARKER = '[media]'
+const VIDEO_MARKER = '[media-video]'
 const FALLBACK_SUB_LANGS = 'en$,en-orig$,-live_chat'
 
 const resolveCaptionLang = (ytdlpPath, config) => {
@@ -47,28 +49,27 @@ const resolveCaptionLang = (ytdlpPath, config) => {
 // Builds the yt-dlp argv (everything except the trailing URL) from a form config, plus
 // whatever scratch-dir/threshold state the exit-time cleanup (see cleanup() below) needs.
 // Shared by the Electron IPC handler and the MCP tool so the flag logic exists in one place.
-const buildArgs = async (config, { ffmpegPath, ytdlpPath }) => {
+const buildArgs = async (config, { ffmpegPath, ytdlpPath }, { paced = false, archivePath = null } = {}) => {
   const args = []
   let captionsTmpDir = null
   let commentsTmpDir = null
   let commentsMinLikes = 0
   let commentsMinTextLength = 0
 
-  args.push('--no-check-certificate')
-  args.push('--no-part')
   args.push('--ffmpeg-location', ffmpegPath)
   // enables solving YouTube's "n" signature challenge when a system Node.js is available —
   // harmless no-op otherwise (yt-dlp just falls back to its prior behavior, same warning as before)
   args.push('--js-runtimes', 'node')
-  // spaces out extraction requests (webpage/player-config/API calls) and, separately, subtitle
-  // downloads — YouTube's caption endpoint in particular has been observed 429-ing a request
-  // fired right after those extraction calls with no built-in yt-dlp retry for that error class.
-  // User-toggleable (default on) since this is the main thing slowing a playlist download down —
-  // a large, error-free playlist can be sped up by turning it off at the cost of higher 429 risk.
-  if (config.sleepBetweenRequests !== false) {
+  // Downloads 4 fragments of a DASH/HLS stream at once (one video, one host).
+  args.push('--concurrent-fragments', '4')
+  // Pacing is adaptive: off by default, switched on by run() only after YouTube answered 429.
+  if (paced) {
     args.push('--sleep-requests', '3')
     args.push('--sleep-subtitles', '3')
   }
+  // Per-run list of finished videos, so a retry after a 429 skips them. --force-write-archive
+  // also records captions/comments-only runs (--skip-download).
+  if (archivePath) args.push('--download-archive', archivePath, '--force-write-archive')
   // without this, a subtitle-only failure (e.g. the 429 above) aborts the whole run before
   // yt-dlp even attempts the actual video/audio — --ignore-errors lets that still happen.
   // Tradeoff: yt-dlp's exit code becomes a weaker success signal, since it now also swallows
@@ -85,11 +86,22 @@ const buildArgs = async (config, { ffmpegPath, ytdlpPath }) => {
     args.push('--output', '%(playlist_title)s/%(playlist_index)s_%(title)s.%(ext)s')
   }
 
-  if (config.media === 'audio') {
-    args.push('--extract-audio')
-    args.push('--audio-format', 'mp3')
-  } else if (config.media !== 'video') {
+  // M4A (default) takes YouTube's AAC stream as is; MP3 always re-encodes (lossy).
+  // Both checked: keep the video and also write the audio file next to it.
+  if (config.includeAudio) {
+    const format = config.audioFormat === 'mp3' ? 'mp3' : 'm4a'
+    if (format === 'm4a' && !config.includeVideo) args.push('-f', 'bestaudio[ext=m4a]/bestaudio')
+    args.push('--extract-audio', '--audio-format', format)
+    if (config.includeVideo) args.push('--keep-video')
+  } else if (!config.includeVideo) {
     args.push('--skip-download')
+  }
+
+  // yt-dlp prints each final file path itself, instead of us guessing it from log lines.
+  // --print implies --quiet, so --no-quiet keeps the progress log visible.
+  if (config.includeVideo || config.includeAudio) {
+    args.push('--no-quiet', '--print', `after_move:${MEDIA_MARKER} %(filepath)s`)
+    if (config.includeAudio && config.includeVideo) args.push('--print', `after_move:${VIDEO_MARKER} %(_filename)s`)
   }
 
   let captionsSkipped = false
@@ -138,6 +150,29 @@ const buildArgs = async (config, { ffmpegPath, ytdlpPath }) => {
 // Returns the final paths written, so run() can hand them back to its caller (the MCP
 // download_video tool needs these — it has no other way to know where captions/comments
 // actually ended up, since they're not part of yt-dlp's own [download]/[Merger] log lines).
+// Lines yt-dlp printed for `marker` (see --print in buildArgs), as absolute paths.
+const printedPaths = (output, marker, outputDir) => {
+  const prefix = marker + ' '
+  return output.split(/\r?\n/)
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => path.resolve(outputDir, line.slice(prefix.length).trim()))
+}
+
+// --keep-video (Video + Audio) also keeps the pre-merge streams (`<name>.f<format>.<ext>`).
+const removeFormatParts = (videoPaths, onWarning) => {
+  for (const videoPath of videoPaths) {
+    const dir = path.dirname(videoPath)
+    const base = path.basename(videoPath, path.extname(videoPath)) + '.f'
+    try {
+      for (const file of fs.readdirSync(dir)) {
+        if (file.startsWith(base) && /\.f[\w-]+\.\w+$/.test(file)) fs.rmSync(path.join(dir, file), { force: true })
+      }
+    } catch (error) {
+      onWarning('Warning: failed to remove intermediate files: ' + error.message)
+    }
+  }
+}
+
 const cleanup = (state, outputDir, onWarning) => {
   const commentPaths = []
   let captionPaths = []
@@ -175,16 +210,20 @@ const cleanup = (state, outputDir, onWarning) => {
 // so run() can retry once with browser cookies instead of the caller having to notice the
 // log text and retry manually with cookiesFromBrowser set.
 const BOT_CHECK_MARKER = 'Sign in to confirm you'
+const RATE_LIMIT_PATTERN = /HTTP Error 429|Too Many Requests/
+// Waits before each paced retry after a 429; empty = give up and let the run finish.
+const RATE_LIMIT_WAITS_MS = [60000, 180000]
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Runs one yt-dlp attempt end to end (build args, spawn, cleanup) and resolves true if the
 // bot-check marker showed up in its output. Split out of run() so run() can retry once with
 // cookies if the first, cookie-less attempt hits YouTube's bot check.
-const runOnce = async (config, outputDir, { ffmpegPath, ytdlpPath }, onLog) => {
+const runOnce = async (config, outputDir, { ffmpegPath, ytdlpPath }, onLog, { paced, archivePath, stopOnRateLimit }) => {
   if (config.includeCaptions) {
     onLog({ type: 'output', message: 'Checking available captions...' })
   }
 
-  const state = await buildArgs(config, { ffmpegPath, ytdlpPath })
+  const state = await buildArgs(config, { ffmpegPath, ytdlpPath }, { paced, archivePath })
   if (state.captionsSkipped) {
     onLog({ type: 'output', message: 'No English captions available for this video — skipping captions.' })
   }
@@ -192,13 +231,24 @@ const runOnce = async (config, outputDir, { ffmpegPath, ytdlpPath }, onLog) => {
 
   return new Promise((resolve) => {
     let sawBotCheck = false
+    let rateLimited = false
+    let output = ''
     commandante.onLogs = (log) => {
       if (log.message.includes(BOT_CHECK_MARKER)) sawBotCheck = true
+      // Stop right away instead of letting every following video hit the same limit.
+      if (stopOnRateLimit && !rateLimited && RATE_LIMIT_PATTERN.test(log.message)) {
+        rateLimited = true
+        commandante.kill()
+      }
+      if (log.type === 'output') output += log.message
       onLog(log)
     }
     commandante.onExit = () => {
-      const paths = cleanup(state, outputDir, (message) => onLog({ type: 'output', message }))
-      resolve({ sawBotCheck, ...paths })
+      const onWarning = (message) => onLog({ type: 'output', message })
+      const videoPaths = printedPaths(output, VIDEO_MARKER, outputDir)
+      removeFormatParts(videoPaths, onWarning)
+      const mediaPaths = [...videoPaths, ...printedPaths(output, MEDIA_MARKER, outputDir)]
+      resolve({ sawBotCheck, rateLimited, mediaPaths, ...cleanup(state, outputDir, onWarning) })
     }
 
     commandante.command(ytdlpPath, args, { cwd: outputDir })
@@ -211,7 +261,7 @@ const runOnce = async (config, outputDir, { ffmpegPath, ytdlpPath }, onLog) => {
 const run = async (config, outputDir, { onLog, onExit }) => {
   if (!dependencies.isInstalled('yt-dlp') || !dependencies.isInstalled('ffmpeg')) {
     onLog({ type: 'output', message: 'Error: yt-dlp/ffmpeg not installed. Install them from the Dependencies panel first.' })
-    onExit({ captionPaths: [], commentPaths: [] })
+    onExit({ mediaPaths: [], captionPaths: [], commentPaths: [] })
     return
   }
 
@@ -219,19 +269,40 @@ const run = async (config, outputDir, { onLog, onExit }) => {
   const ytdlpPath = dependencies.getBinaryPath('yt-dlp')
   const paths = { ffmpegPath, ytdlpPath }
 
-  const first = await runOnce(config, outputDir, paths, onLog)
-  let { captionPaths, commentPaths } = first
+  const archiveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'youtube-downloader-archive-'))
+  const archivePath = path.join(archiveDir, 'done.txt')
+  const waits = [...RATE_LIMIT_WAITS_MS]
+  const result = { mediaPaths: [], captionPaths: [], commentPaths: [] }
+  let cookiesFromBrowser = config.cookiesFromBrowser
+  let paced = false
 
-  // Only retry when the caller didn't already ask for cookies — if they did and still hit
-  // the bot check, retrying with the same cookies would just fail the same way again.
-  if (first.sawBotCheck && (!config.cookiesFromBrowser || config.cookiesFromBrowser === 'none')) {
-    onLog({ type: 'output', message: 'YouTube requested bot verification — retrying once with Firefox cookies (--cookies-from-browser firefox)...' })
-    const retry = await runOnce({ ...config, cookiesFromBrowser: 'firefox' }, outputDir, paths, onLog)
-    captionPaths = retry.captionPaths
-    commentPaths = retry.commentPaths
+  try {
+    while (true) {
+      const attempt = await runOnce({ ...config, cookiesFromBrowser }, outputDir, paths, onLog, { paced, archivePath, stopOnRateLimit: waits.length > 0 })
+      for (const key of Object.keys(result)) result[key] = [...new Set([...result[key], ...attempt[key]])]
+
+      // Only retry when the caller didn't already ask for cookies — if they did and still hit
+      // the bot check, retrying with the same cookies would just fail the same way again.
+      if (attempt.sawBotCheck && (!cookiesFromBrowser || cookiesFromBrowser === 'none')) {
+        onLog({ type: 'output', message: 'YouTube requested bot verification — retrying once with Firefox cookies (--cookies-from-browser firefox)...' })
+        cookiesFromBrowser = 'firefox'
+        continue
+      }
+      if (attempt.rateLimited) {
+        const wait = waits.shift()
+        paced = true
+        onLog({ type: 'output', message: `YouTube is rate-limiting (HTTP 429) — waiting ${wait / 1000}s, then continuing slower (finished videos are skipped)...` })
+        await sleep(wait)
+        continue
+      }
+      break
+    }
+  } finally {
+    fs.rmSync(archiveDir, { recursive: true, force: true })
   }
 
-  onExit({ captionPaths, commentPaths })
+  const { mediaPaths, captionPaths, commentPaths } = result
+  onExit({ mediaPaths, captionPaths, commentPaths })
 }
 
-module.exports = { BOT_CHECK_MARKER, buildArgs, cleanup, run }
+module.exports = { BOT_CHECK_MARKER, RATE_LIMIT_PATTERN, RATE_LIMIT_WAITS_MS, buildArgs, cleanup, run }

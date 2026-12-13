@@ -5,7 +5,7 @@ const path = require('path')
 const { execFile } = require('child_process')
 const dependencies = require('./dependencies')
 const captions = require('./captions')
-const { BOT_CHECK_MARKER } = require('./download')
+const { BOT_CHECK_MARKER, RATE_LIMIT_PATTERN, RATE_LIMIT_WAITS_MS } = require('./download')
 
 // Turns every video behind a URL (single video, playlist, or channel /videos tab) into one
 // RAG-ready markdown file: frontmatter + title + description + transcript in timed sections.
@@ -17,6 +17,8 @@ const { BOT_CHECK_MARKER } = require('./download')
 const YTDLP_TIMEOUT = 120000
 const SECTION_SECONDS = 180
 const SLEEP_BETWEEN_VIDEOS_MS = 3000
+// Videos processed at once; small on purpose, YouTube rate-limits per IP.
+const CONCURRENCY = 3
 const VIDEO_ID = /^[\w-]{11}$/
 // Music-only clips still get auto-captions, made of sound tags ([Music], [Musik], [musique],
 // [Applause]) plus a few misheard words. The tags are dropped, and a transcript that is
@@ -149,7 +151,10 @@ const renderDocument = (info, caption, lines) => {
 
 const buildCorpus = async (config, corpusDir, { ytdlpPath, ffmpegPath }, onLog) => {
   fs.mkdirSync(corpusDir, { recursive: true })
-  const pace = config.sleepBetweenRequests !== false
+  // Adaptive pacing: full speed until YouTube answers 429, then wait, retry that video and
+  // keep pausing between videos for the rest of the run (see the worker pool below).
+  let pace = false
+  const waits = [...RATE_LIMIT_WAITS_MS]
   let cookies = config.cookiesFromBrowser && config.cookiesFromBrowser !== 'none' ? config.cookiesFromBrowser : null
 
   // Same bot-check fallback as download.run, but switched on for the rest of the run
@@ -175,19 +180,8 @@ const buildCorpus = async (config, corpusDir, { ytdlpPath, ffmpegPath }, onLog) 
   onLog(`Found ${ids.length} videos. Output: ${corpusDir}`)
 
   const result = { corpusDir, transcripts: [], metadataOnly: [], skipped: [], failed: [] }
-  let first = true
 
-  for (const [index, id] of ids.entries()) {
-    const prefix = `[${index + 1}/${ids.length}] ${id}`
-    const outputPath = path.join(corpusDir, `${id}.md`)
-    if (!config.force && fs.existsSync(outputPath)) {
-      result.skipped.push(id)
-      continue
-    }
-    if (pace && !first) await sleep(SLEEP_BETWEEN_VIDEOS_MS)
-    first = false
-
-    const url = `https://www.youtube.com/watch?v=${id}`
+  const buildDocument = async (url, outputPath, prefix) => {
     let tmpDir = null
     try {
       const info = JSON.parse(await ytdlp(['--skip-download', '--no-warnings', '--no-playlist', '-j', url]))
@@ -214,6 +208,7 @@ const buildCorpus = async (config, corpusDir, { ytdlpPath, ffmpegPath }, onLog) 
       }
 
       fs.writeFileSync(outputPath, renderDocument(info, caption, lines))
+      const id = info.id
       if (caption) {
         result.transcripts.push(id)
         onLog(`${prefix} transcript (${caption.kind}, ${caption.lang}): ${info.title}`)
@@ -221,14 +216,65 @@ const buildCorpus = async (config, corpusDir, { ytdlpPath, ffmpegPath }, onLog) 
         result.metadataOnly.push(id)
         onLog(`${prefix} ${noiseOnly ? 'captions are only music/noise' : 'no captions'}, metadata only: ${info.title}`)
       }
-    } catch (error) {
-      // No file is written on failure (e.g. a caption 429), so the next run retries this video.
-      result.failed.push({ id, error: errorSummary(error) })
-      onLog(`${prefix} FAILED: ${errorSummary(error)}`)
     } finally {
       if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   }
+
+  // Worker pool: CONCURRENCY videos at once. The first 429 drops it to one worker with
+  // pacing; workers that hit a 429 during the shared cooldown wait for it and retry.
+  let workers = CONCURRENCY
+  let next = 0
+  let cooldown = null
+
+  const handleRateLimit = (prefix) => {
+    if (cooldown) return cooldown
+    const wait = waits.shift()
+    if (wait === undefined) return null
+    pace = true
+    workers = 1
+    onLog(`${prefix} YouTube is rate-limiting (HTTP 429) - waiting ${wait / 1000}s, then continuing one video at a time, slower...`)
+    cooldown = sleep(wait).then(() => { cooldown = null })
+    return cooldown
+  }
+
+  const processVideo = async (index, id) => {
+    const prefix = `[${index + 1}/${ids.length}] ${id}`
+    const outputPath = path.join(corpusDir, `${id}.md`)
+    if (!config.force && fs.existsSync(outputPath)) {
+      result.skipped.push(id)
+      return
+    }
+    if (pace) await sleep(SLEEP_BETWEEN_VIDEOS_MS)
+
+    const url = `https://www.youtube.com/watch?v=${id}`
+    while (true) {
+      try {
+        await buildDocument(url, outputPath, prefix)
+        return
+      } catch (error) {
+        const pending = RATE_LIMIT_PATTERN.test(`${error.stderr || ''} ${error.message}`) && handleRateLimit(prefix)
+        if (pending) {
+          await pending
+          continue
+        }
+        // No file is written on failure (e.g. a caption 429), so the next run retries this video.
+        result.failed.push({ id, error: errorSummary(error) })
+        onLog(`${prefix} FAILED: ${errorSummary(error)}`)
+        return
+      }
+    }
+  }
+
+  const worker = async (slot) => {
+    while (slot < workers && next < ids.length) {
+      if (cooldown) await cooldown
+      if (slot >= workers) return
+      const index = next++
+      await processVideo(index, ids[index])
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, (_, slot) => worker(slot)))
 
   onLog(`Done: ${result.transcripts.length} transcripts, ${result.metadataOnly.length} metadata-only, ${result.skipped.length} skipped (already exist), ${result.failed.length} failed.`)
   return result
