@@ -22,6 +22,8 @@ yarn build-all        # build for all platforms (electron-builder -mwl)
 
 There is no test suite. electron-builder cannot cross-compile native deps — build a platform's target only on that platform.
 
+`resolutions` in `package.json` force patched versions of `tar`, `@electron/asar` (4, ESM), `@electron/universal` (3, ESM) and `app-builder-lib`'s `minimatch` into electron-builder 26.18, which still pins the vulnerable ones (21 Dependabot alerts, 2026-12-13). Safe because app-builder-lib loads asar/universal via dynamic `import()`; verified with `yarn build-mac`. Remove an entry once electron-builder ships the fixed version itself. Left open: `glob` 7 via `eslint` 8 (`rimraf`), lint-only; fixing it means moving to eslint 9.
+
 ## Architecture
 
 Plain Electron main/renderer split, no bundler/framework — `src/frontend` is loaded directly as static HTML/CSS/JS.
